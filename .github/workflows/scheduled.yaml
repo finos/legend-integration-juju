@@ -13,7 +13,15 @@ jobs:
     steps:
       - name: Installing Dependencies
         run: |
-          sudo snap install juju --channel=3.6/stable --classic
+          # The Snap Store is sometimes unreachable from the runners, so retry.
+          for i in {1..5}; do
+            sudo snap install juju --channel=3.6/stable --classic && break
+            if [ "$i" -eq 5 ]; then
+              echo "Failed to install juju after ${i} attempts."
+              exit 1
+            fi
+            sleep 30
+          done
 
       - name: Install Docker
         uses: docker-practice/actions-setup-docker@master
@@ -60,30 +68,27 @@ jobs:
             
             juju resources ${application_name}/0 --details
 
-            download_url=$(curl -sL https://api.charmhub.io/v2/charms/resources/$charm_name/$resource_name/revisions |  jq 'map( .[-1].download.url)'[0] | tr -d '"')
-            curl -sLo ${resource_name}_download.oci $download_url
+            # Attaching an image recreates the application's pod, even if the image is the same,
+            # which causes downtime. Only attach it if it's newer than the one we're running.
+            # The newest revision is the last one in the list.
+            revision=$(curl -fsSL https://api.charmhub.io/v2/charms/resources/$charm_name/$resource_name/revisions | jq -e '.revisions[-1]')
+            charmhub_timestamp=$(echo "${revision}" | jq -er '."created-at"')
+            local_timestamp=$(juju resources ${application_name} --format=json | jq -er --arg name ${resource_name} '.resources[] | select(.name == $name) | .timestamp')
+            charmhub_timestamp_ut=$(date -d "${charmhub_timestamp}" +%s)
+            local_timestamp_ut=$(date -d "${local_timestamp}" +%s)
+
+            if [ "${charmhub_timestamp_ut}" -le "${local_timestamp_ut}" ]; then
+              echo "${application_name} is already running the latest ${resource_name}."
+              return
+            fi
+
+            download_url=$(echo "${revision}" | jq -er '.download.url')
+            curl -fsSLo ${resource_name}_download.oci $download_url
             ls
             sha256sum ${resource_name}_download.oci
             juju attach-resource --debug $application_name $resource_name=${resource_name}_download.oci
 
             juju resources ${application_name}/0 --details
-
-          #	charmhub_timestamp=$(curl -sL https://api.charmhub.io/v2/charms/resources/$charm_name/$resource_name/revisions |  jq 'map( .[-1]."created-at")'[0] | tr -d '"')
-          #	local_timestamp=$(juju resources $application_name --format=json | jq 'map( .[0].timestamp)'[0] | tr -d '"')
-
-          #	charmhub_timestamp_ut=$(date -d ${charmhub_timestamp} +%s)
-          #	local_timestamp_ut=$(date -d ${local_timestamp} +%s)
-
-
-          #	if [ $charmhub_timestamp_ut -ge $local_timestamp_ut ];
-          #		then 
-          #			download_url=$(curl -sL https://api.charmhub.io/v2/charms/resources/$charm_name/$resource_name/revisions |  jq 'map( .[-1].download.url)'[0] | tr -d '"')
-          #			curl -sLo $resource_name_download $download_url
-          #			juju attach-resource $application_name $resource_name=$resource_name_download --debug
-          #		else
-          #			echo "Already running the latest image."
-          #	fi
-
           }
                           
           update-images finos-legend-engine-k8s engine-image legend-engine 
@@ -105,9 +110,9 @@ jobs:
             expected_code="${2:-302 Found}"
             for i in {1..40}; do
               # Any request to any Legend Application should be redirected to gitlab.com
-              curl -i "${url}" | grep "${expected_code}" && break
+              curl -i "${url}" | grep -E "${expected_code}" && break
               if [ "$i" -eq 40 ]; then
-                echo "Failed to get '302 Found' response status from ${url}"
+                echo "Failed to get '${expected_code}' response status from ${url}"
                 exit 1
               fi
               sleep 10
@@ -117,7 +122,9 @@ jobs:
           wait_for_curl "https://staging.legend.finos.org/engine/"
           wait_for_curl "https://staging.legend.finos.org/api"
           wait_for_curl "https://staging.legend.finos.org/studio"
-          wait_for_curl "https://staging.legend.finos.org/" "200 OK"
+          # "/" is served by legend-docs (200) if it is related to legend-ingress in the
+          # staging model, or by legend-studio (302) otherwise.
+          wait_for_curl "https://staging.legend.finos.org/" "200 OK|302 Found"
 
           echo "Staging Legend is reachable, getting redirected to gitlab."
 
