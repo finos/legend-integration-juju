@@ -13,7 +13,15 @@ jobs:
     steps:
       - name: Installing Dependencies
         run: |
-          sudo snap install juju --channel=3.6/stable --classic
+          # The Snap Store is sometimes unreachable from the runners, so retry.
+          for i in {1..5}; do
+            sudo snap install juju --channel=3.6/stable --classic && break
+            if [ "$i" -eq 5 ]; then
+              echo "Failed to install juju after ${i} attempts."
+              exit 1
+            fi
+            sleep 30
+          done
 
       - name: Install Docker
         uses: docker-practice/actions-setup-docker@master
