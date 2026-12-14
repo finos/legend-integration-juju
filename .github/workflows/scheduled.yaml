@@ -113,9 +113,9 @@ jobs:
             expected_code="${2:-302 Found}"
             for i in {1..40}; do
               # Any request to any Legend Application should be redirected to gitlab.com
-              curl -i "${url}" | grep "${expected_code}" && break
+              curl -i "${url}" | grep -E "${expected_code}" && break
               if [ "$i" -eq 40 ]; then
-                echo "Failed to get '302 Found' response status from ${url}"
+                echo "Failed to get '${expected_code}' response status from ${url}"
                 exit 1
               fi
               sleep 10
@@ -125,7 +125,9 @@ jobs:
           wait_for_curl "https://staging.legend.finos.org/engine/"
           wait_for_curl "https://staging.legend.finos.org/api"
           wait_for_curl "https://staging.legend.finos.org/studio"
-          wait_for_curl "https://staging.legend.finos.org/" "200 OK"
+          # "/" is served by legend-docs (200) if it is related to legend-ingress in the
+          # staging model, or by legend-studio (302) otherwise.
+          wait_for_curl "https://staging.legend.finos.org/" "200 OK|302 Found"
 
           echo "Staging Legend is reachable, getting redirected to gitlab."
 
